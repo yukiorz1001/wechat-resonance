@@ -21,6 +21,20 @@ export type WakeWatchdogOptions = {
   onGiveUp?: (event: BridgeEvent, attempts: number, lastOutcome: string) => Promise<void> | void;
 };
 
+// The Host took the wake, so an Aru turn is running or queued. A turn with
+// tool calls can take several minutes; waking again sooner only stacks a
+// duplicate turn for the same message.
+const ACCEPTED_DELAYS_MS = [180_000, 300_000, 600_000];
+// The Host did not take the wake (rejected, timed out, error). Nothing is
+// running, so try again soon.
+const FAILED_DELAYS_MS = [30_000, 60_000, 120_000];
+// After Aru reads the message, give it this long to reply before waking again.
+const READ_GRACE_MS = 300_000;
+
+function delayFor(table: number[], attempt: number): number {
+  return table[Math.min(attempt, table.length - 1)]!;
+}
+
 export class BridgeWakeWatchdog {
   private current: WakeState | null = null;
   private sending = false;
@@ -68,8 +82,8 @@ export class BridgeWakeWatchdog {
     if (now < this.current.nextAtMs) return;
 
     const readAt = this.queue.getWakeReadAtMs(event.id);
-    if (readAt !== undefined && now - readAt < 120_000) {
-      this.current.nextAtMs = Math.max(this.current.nextAtMs, readAt + 120_000);
+    if (readAt !== undefined && now - readAt < READ_GRACE_MS) {
+      this.current.nextAtMs = Math.max(this.current.nextAtMs, readAt + READ_GRACE_MS);
       return;
     }
 
@@ -89,19 +103,19 @@ export class BridgeWakeWatchdog {
     }
 
     const attempt = this.current.attempts++;
-    const delayMs = attempt === 0 ? 40_000
-      : attempt === 1 ? 60_000
-      : attempt === 2 ? 120_000
-      : 300_000;
-    this.current.nextAtMs = now + delayMs;
+    // Until we know whether the Host took it, assume it failed.
+    this.current.nextAtMs = now + delayFor(FAILED_DELAYS_MS, attempt);
     this.sending = true;
 
     try {
       const result = await this.emit(event, attempt);
       const accepted = result.deliveries.filter((delivery) => delivery.accepted).length;
       this.current.lastOutcome = accepted > 0 ? "host_accepted" : "host_rejected";
+      if (accepted > 0) {
+        this.current.nextAtMs = now + delayFor(ACCEPTED_DELAYS_MS, attempt);
+      }
       this.log(
-        `MCP Event wake attempt: bridgeEventId=${event.id} source=${event.source} attempt=${attempt} subscriptions=${result.subscriptions} accepted=${accepted} completed=false`,
+        `MCP Event wake attempt: bridgeEventId=${event.id} source=${event.source} attempt=${attempt} subscriptions=${result.subscriptions} accepted=${accepted} nextInMs=${this.current.nextAtMs - now} completed=false`,
       );
     } catch (error) {
       this.current.lastOutcome = `error:${error instanceof Error ? error.name : "unknown"}`;
