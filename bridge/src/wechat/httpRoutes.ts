@@ -10,10 +10,11 @@ export type WechatEventSink = (
   additionalModelContext: string,
 ) => void;
 
+// Group messages carry ~30 lines of prior context, so text is allowed up to 16000.
 const eventInput = z.object({
   eventId: z.string().trim().min(1).max(200),
   conversationId: z.string().trim().min(1).max(240),
-  text: z.string().trim().min(1).max(4000),
+  text: z.string().trim().min(1).max(16000),
 });
 
 const resultInput = z.object({
@@ -28,7 +29,7 @@ function writeJson(res: ServerResponse, status: number, value: unknown): void {
   res.end(JSON.stringify(value));
 }
 
-async function readJson(req: IncomingMessage, maxBytes = 64 * 1024): Promise<unknown> {
+async function readJson(req: IncomingMessage, maxBytes = 128 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
