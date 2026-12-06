@@ -113,7 +113,7 @@ export class WakeSender {
 }
 
 // The brief only says who/where and which event; the message text stays in the Bridge
-// and is read through wechat_bridge_get_event.
+// and is read through wechat_read on the /mcp/aru endpoint.
 export function buildWakeBrief(event: BridgeEvent, attempt: number): string {
   const where = event.source === "wechat.dm" ? "私聊" : event.source;
   const lines = [
@@ -121,7 +121,7 @@ export function buildWakeBrief(event: BridgeEvent, attempt: number): string {
     `bridgeEventId: ${event.id}`,
     `收到时间: ${event.createdAt}`,
     attempt > 0 ? `这是第 ${attempt + 1} 次叫我，前面几次没回上。` : "",
-    "先用 wechat_bridge_get_event 读正文，再用 wechat_bridge_reply 回到微信里。",
+    "先用 wechat_read 读正文（带上这个 bridgeEventId），再用 wechat_reply 回到微信里，只回一次。",
   ];
   return lines.filter(Boolean).join("\n");
 }
