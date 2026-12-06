@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
+import { PLATFORM_LABEL } from "./events/wakeSend.js";
 import type { InMemoryEventQueue } from "./queue.js";
 import { normalizeReplyBubbles } from "./replyBubbles.js";
 import type { WechatRelayStore } from "./wechat/relayStore.js";
+
+function platformEn(): string {
+  return PLATFORM_LABEL === "微信" ? "WeChat" : PLATFORM_LABEL;
+}
 
 export type BridgeReplyResult = {
   ok: true;
@@ -19,6 +24,7 @@ export async function deliverBridgeReply(
   input: { eventId: string; messages: string[] },
   onCompleted?: () => void | Promise<void>,
 ): Promise<BridgeReplyResult> {
+  const platform = platformEn();
   const outstanding = queue.getOutstandingRequiredReplyEvent();
   const requested = queue.getEvent(input.eventId);
   const event = outstanding ?? requested;
@@ -65,7 +71,7 @@ export async function deliverBridgeReply(
         12_000,
       );
       if (!delivery.ok) {
-        throw new Error(delivery.error || `WeChat delivery failed: ${resolvedEventId}#${index}`);
+        throw new Error(delivery.error || `${platform} delivery failed: ${resolvedEventId}#${index}`);
       }
       sentCount = queue.markReplyMessageSent(resolvedEventId, fingerprint);
     }
@@ -81,11 +87,11 @@ export async function deliverBridgeReply(
       sentCount,
       completed: true,
       deduplicated: false,
-      text: `Delivered ${sentCount} chat bubble(s) through WeChat.`,
+      text: `Delivered ${sentCount} chat bubble(s) through ${platform}.`,
     };
   } catch (error) {
     console.warn(
-      `WeChat reply deferred: eventId=${resolvedEventId} sent=${sentCount}/${normalized.length}`,
+      `${platform} reply deferred: eventId=${resolvedEventId} sent=${sentCount}/${normalized.length}`,
       error instanceof Error ? error.message : error,
     );
 
@@ -100,13 +106,13 @@ export async function deliverBridgeReply(
             45_000,
           );
           if (!delivery.ok) {
-            throw new Error(delivery.error || `WeChat delivery failed: ${resolvedEventId}#${nextIndex}`);
+            throw new Error(delivery.error || `${platform} delivery failed: ${resolvedEventId}#${nextIndex}`);
           }
           sentCount = queue.markReplyMessageSent(resolvedEventId, fingerprint);
           nextIndex = sentCount;
         } catch (backgroundError) {
           console.warn(
-            `WeChat background retry: eventId=${resolvedEventId} index=${nextIndex}`,
+            `${platform} background retry: eventId=${resolvedEventId} index=${nextIndex}`,
             backgroundError instanceof Error ? backgroundError.message : backgroundError,
           );
           await new Promise<void>((resolve) => setTimeout(resolve, 3_000));
@@ -117,7 +123,7 @@ export async function deliverBridgeReply(
       wechatRelay.forgetEvent(resolvedEventId);
       await onCompleted?.();
       console.log(
-        `WeChat reply delivered in background: eventId=${resolvedEventId} messages=${normalized.length}`,
+        `${platform} reply delivered in background: eventId=${resolvedEventId} messages=${normalized.length}`,
       );
     })();
 
@@ -128,7 +134,7 @@ export async function deliverBridgeReply(
       sentCount,
       completed: false,
       deduplicated: false,
-      text: `WeChat reply accepted; ${sentCount}/${normalized.length} bubble(s) confirmed and the remainder will keep retrying in the background.`,
+      text: `${platform} reply accepted; ${sentCount}/${normalized.length} bubble(s) confirmed and the remainder will keep retrying in the background.`,
     };
   }
 }
