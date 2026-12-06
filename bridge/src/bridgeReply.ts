@@ -8,6 +8,26 @@ function platformEn(): string {
   return PLATFORM_LABEL === "微信" ? "WeChat" : PLATFORM_LABEL;
 }
 
+// After this many failed background sends the reply is dropped, so it stops
+// blocking the messages queued behind it.
+const MAX_BACKGROUND_FAILURES = 5;
+
+// Errors that will never succeed on retry.
+const PERMANENT_ERROR_PATTERNS = [/Unknown WeChat conversation/i];
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isPermanentError(message: string): boolean {
+  return PERMANENT_ERROR_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+// Events queued before conversationId was stored still carry it in modelContext.
+function conversationFromContext(modelContext: string): string | undefined {
+  return /^wechatConversationId=(\S+)$/m.exec(modelContext)?.[1];
+}
+
 export type BridgeReplyResult = {
   ok: true;
   eventId: string;
@@ -34,6 +54,10 @@ export async function deliverBridgeReply(
   if (input.eventId !== resolvedEventId) {
     throw new Error(`Another required reply is still pending: ${resolvedEventId}`);
   }
+
+  // The relay keeps conversations in memory only; restore it from the event.
+  const conversationId = event.conversationId ?? conversationFromContext(event.modelContext);
+  if (conversationId) wechatRelay.registerInbound(resolvedEventId, conversationId);
 
   const normalized = normalizeReplyBubbles(input.messages);
   if (normalized.length === 0) throw new Error("Reply must contain at least one non-empty message.");
@@ -90,13 +114,44 @@ export async function deliverBridgeReply(
       text: `Delivered ${sentCount} chat bubble(s) through ${platform}.`,
     };
   } catch (error) {
+    const firstError = errorText(error);
     console.warn(
       `${platform} reply deferred: eventId=${resolvedEventId} sent=${sentCount}/${normalized.length}`,
-      error instanceof Error ? error.message : error,
+      firstError,
     );
+
+    // Close the event either way so the next queued message gets its turn.
+    const finish = async (abandoned: boolean, reason?: string): Promise<void> => {
+      queue.markReplyCompleted(resolvedEventId, fingerprint);
+      wechatRelay.forgetEvent(resolvedEventId);
+      await onCompleted?.();
+      if (abandoned) {
+        console.warn(
+          `${platform} reply abandoned: eventId=${resolvedEventId} sent=${sentCount}/${normalized.length} reason=${reason}`,
+        );
+      } else {
+        console.log(
+          `${platform} reply delivered in background: eventId=${resolvedEventId} messages=${normalized.length}`,
+        );
+      }
+    };
+
+    if (isPermanentError(firstError)) {
+      await finish(true, firstError);
+      return {
+        ok: true,
+        eventId: resolvedEventId,
+        route: "wechat.dm",
+        sentCount,
+        completed: false,
+        deduplicated: false,
+        text: `${platform} reply could not be delivered and was dropped so later messages are not blocked: ${firstError}`,
+      };
+    }
 
     void (async () => {
       let nextIndex = sentCount;
+      let failures = 0;
       while (nextIndex < normalized.length) {
         try {
           const delivery = await wechatRelay.requestDelivery(
@@ -111,20 +166,21 @@ export async function deliverBridgeReply(
           sentCount = queue.markReplyMessageSent(resolvedEventId, fingerprint);
           nextIndex = sentCount;
         } catch (backgroundError) {
+          failures += 1;
+          const message = errorText(backgroundError);
+          if (isPermanentError(message) || failures >= MAX_BACKGROUND_FAILURES) {
+            await finish(true, message);
+            return;
+          }
           console.warn(
-            `${platform} background retry: eventId=${resolvedEventId} index=${nextIndex}`,
-            backgroundError instanceof Error ? backgroundError.message : backgroundError,
+            `${platform} background retry: eventId=${resolvedEventId} index=${nextIndex} failure=${failures}/${MAX_BACKGROUND_FAILURES}`,
+            message,
           );
           await new Promise<void>((resolve) => setTimeout(resolve, 3_000));
         }
       }
 
-      queue.markReplyCompleted(resolvedEventId, fingerprint);
-      wechatRelay.forgetEvent(resolvedEventId);
-      await onCompleted?.();
-      console.log(
-        `${platform} reply delivered in background: eventId=${resolvedEventId} messages=${normalized.length}`,
-      );
+      await finish(false);
     })();
 
     return {

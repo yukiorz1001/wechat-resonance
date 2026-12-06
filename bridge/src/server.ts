@@ -116,6 +116,7 @@ function buildBridgeEvent(
   text: string,
   additionalModelContext: string,
   chat: "dm" | "group" = "dm",
+  conversationId?: string,
   createdAt = new Date().toISOString(),
 ): BridgeEvent {
   const origin = chat === "group" ? "group chat" : "DM";
@@ -143,6 +144,7 @@ function buildBridgeEvent(
     visibleText: `【${PLATFORM_LABEL}】\n${text}`,
     modelContext,
     chat,
+    conversationId,
   };
 }
 
@@ -150,7 +152,7 @@ const burstBuffer = new WechatBurstBuffer((burst) => {
   wechatRelay.registerInbound(burst.eventId, burst.conversationId);
   const chat = burst.conversationId.startsWith(GROUP_CONVERSATION_PREFIX) ? "group" : "dm";
   const created = queue.enqueue(
-    buildBridgeEvent(burst.eventId, burst.text, burst.additionalModelContext, chat),
+    buildBridgeEvent(burst.eventId, burst.text, burst.additionalModelContext, chat, burst.conversationId),
   );
   if (created) announceNextWake();
 });
