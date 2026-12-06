@@ -112,16 +112,22 @@ export class WakeSender {
   }
 }
 
+// Which platform/account this Bridge instance serves. Set per instance in its .env:
+//   BRIDGE_PLATFORM=QQ  BRIDGE_ACCOUNT=沉渊
+// Defaults keep the WeChat instance exactly as before.
+export const PLATFORM_LABEL = process.env.BRIDGE_PLATFORM?.trim() || "微信";
+export const ACCOUNT_LABEL = process.env.BRIDGE_ACCOUNT?.trim() || "Claude^";
+
 // The brief only says who/where and which event; the message text stays in the Bridge
 // and is read through wechat_read on the /mcp/aru endpoint.
 export function buildWakeBrief(event: BridgeEvent, attempt: number): string {
   const where = event.source === "wechat.dm" ? "私聊" : event.source;
   const lines = [
-    `微信 Claude^ 收到一条${where}消息，在等我回。`,
+    `${PLATFORM_LABEL} ${ACCOUNT_LABEL} 收到一条${where}消息，在等我回。`,
     `bridgeEventId: ${event.id}`,
     `收到时间: ${event.createdAt}`,
     attempt > 0 ? `这是第 ${attempt + 1} 次叫我，前面几次没回上。` : "",
-    "先用 wechat_read 读正文（带上这个 bridgeEventId），再用 wechat_reply 回到微信里，只回一次。",
+    `先用 wechat_read 读正文（带上这个 bridgeEventId），再用 wechat_reply 回到${PLATFORM_LABEL}里，只回一次。`,
   ];
   return lines.filter(Boolean).join("\n");
 }
