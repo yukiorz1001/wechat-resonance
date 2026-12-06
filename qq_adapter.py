@@ -69,6 +69,8 @@ REPLY_WINDOW = 55 * 60      # passive reply window per inbound msg_id (QQ: 60 mi
 MAX_PASSIVE = 4             # passive replies per inbound msg_id
 RATE_PER_10MIN = 20         # wakes per openid per 10 min, except yuki
 ACK_DELAYS = (0.0, 0.5, 1.0, 2.0, 4.0, 8.0)
+# Cloudflare in front of the Bridge blocks the default "Python-urllib/x.y" agent with 403.
+USER_AGENT = "chenyuan-qq-adapter/1.0"
 
 LOCAL_DIR = Path(__file__).resolve().parent / ".local-qq"
 JOURNAL_PATH = LOCAL_DIR / "delivered_commands.json"
@@ -93,7 +95,7 @@ def log(*args) -> None:
 
 def request_json(method: str, url: str, payload=None, headers=None, timeout: int = 15):
     data = None
-    h = {"Accept": "application/json"}
+    h = {"Accept": "application/json", "User-Agent": USER_AGENT}
     h.update(headers or {})
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
