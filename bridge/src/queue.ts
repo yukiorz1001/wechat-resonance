@@ -1,3 +1,5 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { BridgeEvent, StoredBridgeEvent } from "./types.js";
 
 export type ReplyClaim =
@@ -6,16 +8,41 @@ export type ReplyClaim =
   | { state: "already_completed"; sentCount: number };
 
 const REQUIRED_REPLY_REDELIVER_MS = 90_000;
+// Completed rows kept for dedupe (same eventId arriving twice). Older ones are pruned.
+const COMPLETED_KEEP = 500;
 
+type PersistedQueue = {
+  version: 1;
+  rows: Array<[string, StoredBridgeEvent]>;
+  deliveryAttempts: Array<[string, number]>;
+};
+
+/**
+ * Event queue. If storePath is given, every change is written to that file
+ * (write to .tmp, then rename) and loaded back on start.
+ *
+ * On restart, any row that was not fully answered goes back to "pending" so the
+ * watchdog wakes Aru for it again. A reply that was half sent before the crash
+ * is dropped and must be sent again; the outbound relay was in memory, so we
+ * cannot know which bubbles reached WeChat.
+ */
 export class InMemoryEventQueue {
   private readonly rows = new Map<string, StoredBridgeEvent>();
   private readonly deliveredAtMs = new Map<string, number>();
   private readonly deliveryAttempts = new Map<string, number>();
   private readonly wakeReadAtMs = new Map<string, number>();
 
+  constructor(
+    private readonly storePath?: string,
+    private readonly log: (message: string) => void = console.log,
+  ) {
+    this.load();
+  }
+
   enqueue(event: BridgeEvent): boolean {
     if (this.rows.has(event.id)) return false;
     this.rows.set(event.id, { event, status: "pending" });
+    this.save();
     return true;
   }
 
@@ -32,6 +59,7 @@ export class InMemoryEventQueue {
         if (deliveredAt !== undefined && now - deliveredAt >= REQUIRED_REPLY_REDELIVER_MS) {
           row.status = "pending";
           this.deliveredAtMs.delete(eventId);
+          this.save();
           continue;
         }
       }
@@ -67,6 +95,7 @@ export class InMemoryEventQueue {
       }
       row.status = "reserved";
       this.deliveryAttempts.set(pendingId, (this.deliveryAttempts.get(pendingId) ?? 0) + 1);
+      this.save();
       return { event: row.event, state: "reserved" };
     }
 
@@ -84,6 +113,7 @@ export class InMemoryEventQueue {
     row.status = "delivered";
     this.deliveredAtMs.set(eventId, now);
     this.wakeReadAtMs.set(eventId, now);
+    this.save();
   }
 
   getDeliveryAttempt(eventId: string): number {
@@ -110,6 +140,7 @@ export class InMemoryEventQueue {
         completed: false,
         inFlight: true,
       };
+      this.save();
       return { state: "send", sentCount: 0 };
     }
 
@@ -120,6 +151,7 @@ export class InMemoryEventQueue {
     if (reply.inFlight) return { state: "in_progress", sentCount: reply.sentCount };
 
     reply.inFlight = true;
+    this.save();
     return { state: "send", sentCount: reply.sentCount };
   }
 
@@ -129,6 +161,7 @@ export class InMemoryEventQueue {
       throw new Error(`Reply is not claimed: ${eventId}`);
     }
     row.reply.sentCount += 1;
+    this.save();
     return row.reply.sentCount;
   }
 
@@ -142,12 +175,15 @@ export class InMemoryEventQueue {
     row.reply.completedAt = new Date().toISOString();
     row.status = "delivered";
     this.deliveredAtMs.delete(eventId);
+    this.pruneCompleted();
+    this.save();
   }
 
   releaseReply(eventId: string, fingerprint: string): void {
     const row = this.rows.get(eventId);
     if (!row?.reply || row.reply.fingerprint !== fingerprint || row.reply.completed) return;
     row.reply.inFlight = false;
+    this.save();
   }
 
   status() {
@@ -159,12 +195,80 @@ export class InMemoryEventQueue {
       else if (row.status === "reserved") reserved += 1;
       else delivered += 1;
     }
-    return { pending, reserved, delivered, total: this.rows.size };
+    return { pending, reserved, delivered, total: this.rows.size, persisted: Boolean(this.storePath) };
   }
 
   private normalizeCompletedRequiredReply(row: StoredBridgeEvent): boolean {
     if (!row.reply?.completed) return false;
     row.status = "delivered";
     return true;
+  }
+
+  private pruneCompleted(): void {
+    const completed: string[] = [];
+    for (const [id, row] of this.rows) {
+      if (row.reply?.completed) completed.push(id);
+    }
+    const excess = completed.length - COMPLETED_KEEP;
+    for (let i = 0; i < excess; i += 1) {
+      const id = completed[i]!;
+      this.rows.delete(id);
+      this.deliveryAttempts.delete(id);
+      this.wakeReadAtMs.delete(id);
+    }
+  }
+
+  private load(): void {
+    if (!this.storePath) return;
+    let raw: string;
+    try {
+      raw = readFileSync(this.storePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.log(`Queue store unreadable, starting empty: ${(error as Error).name}`);
+      }
+      return;
+    }
+
+    try {
+      const data = JSON.parse(raw) as PersistedQueue;
+      let requeued = 0;
+      for (const [id, row] of data.rows ?? []) {
+        if (!row?.event?.id) continue;
+        if (!row.reply?.completed) {
+          if (row.status !== "pending" || row.reply) requeued += 1;
+          row.status = "pending";
+          delete row.reply;
+        } else {
+          row.status = "delivered";
+        }
+        this.rows.set(id, row);
+      }
+      for (const [id, count] of data.deliveryAttempts ?? []) {
+        if (this.rows.has(id)) this.deliveryAttempts.set(id, count);
+      }
+      this.log(`Queue restored: ${this.rows.size} row(s), ${requeued} put back to pending`);
+    } catch (error) {
+      this.log(`Queue store corrupt, starting empty: ${(error as Error).name}`);
+      this.rows.clear();
+      this.deliveryAttempts.clear();
+    }
+  }
+
+  private save(): void {
+    if (!this.storePath) return;
+    const data: PersistedQueue = {
+      version: 1,
+      rows: [...this.rows.entries()],
+      deliveryAttempts: [...this.deliveryAttempts.entries()],
+    };
+    try {
+      mkdirSync(dirname(this.storePath), { recursive: true });
+      const temp = `${this.storePath}.tmp`;
+      writeFileSync(temp, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
+      renameSync(temp, this.storePath);
+    } catch (error) {
+      this.log(`Queue save failed: ${(error as Error).name}`);
+    }
   }
 }

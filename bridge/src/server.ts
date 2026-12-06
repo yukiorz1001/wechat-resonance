@@ -41,6 +41,11 @@ const MCP_EVENTS_STORE_PATH = resolve(
 );
 const ALLOW_LOCAL_CALLBACK_HTTP = process.env.MCP_EVENTS_ALLOW_LOCAL_HTTP === "1";
 
+// Unanswered WeChat messages are kept here so a restart does not lose them.
+const QUEUE_STORE_PATH = resolve(
+  process.env.QUEUE_STORE_PATH?.trim() || ".local/wechat-queue.json",
+);
+
 // Plain MCP endpoint for Aru at /mcp/aru (Authorization: Bearer <token>).
 // Left unset, the endpoint answers 404.
 const ARU_MCP_PATH = "/mcp/aru";
@@ -58,7 +63,7 @@ if (!Number.isSafeInteger(WAKE_MAX_ATTEMPTS) || WAKE_MAX_ATTEMPTS < 1) {
   throw new Error("WAKE_MAX_ATTEMPTS must be a positive integer.");
 }
 
-const queue = new InMemoryEventQueue();
+const queue = new InMemoryEventQueue(QUEUE_STORE_PATH);
 const wechatRelay = new WechatRelayStore();
 const eventsStore = new EventsStore(MCP_EVENTS_STORE_PATH);
 const eventsReady = eventsStore.load();
