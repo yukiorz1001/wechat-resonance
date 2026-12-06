@@ -1,1 +1,1 @@
-wechatauto-replica @ git+https://github.com/fanyuantaier/wechatauto-replica.git@91dc0e1
+wechatauto-replica @ git+https://github.com/fanyuantaier/wechatauto-replica.git@98647862fca909ebd1c53ed6c220bdb97ba989be
