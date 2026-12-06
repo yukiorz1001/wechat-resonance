@@ -9,6 +9,8 @@ export type BridgeEvent = {
   createdAt: string;
   visibleText: string;
   modelContext: string;
+  // "group" when the conversation id starts with group_ (QQ group @). Missing = private chat.
+  chat?: "dm" | "group";
 };
 
 export type EventStatus = "pending" | "reserved" | "delivered";

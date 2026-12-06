@@ -121,7 +121,7 @@ export const ACCOUNT_LABEL = process.env.BRIDGE_ACCOUNT?.trim() || "Claude^";
 // The brief only says who/where and which event; the message text stays in the Bridge
 // and is read through wechat_read on the /mcp/aru endpoint.
 export function buildWakeBrief(event: BridgeEvent, attempt: number): string {
-  const where = event.source === "wechat.dm" ? "私聊" : event.source;
+  const where = event.chat === "group" ? "群聊" : "私聊";
   const lines = [
     `${PLATFORM_LABEL} ${ACCOUNT_LABEL} 收到一条${where}消息，在等我回。`,
     `bridgeEventId: ${event.id}`,
