@@ -15,6 +15,9 @@ Settings (environment variable or HKCU\\Environment on Windows):
   QQ_BRIDGE_URL    Bridge base URL for the QQ instance
   QQ_AGENT_TOKEN   Bridge agent token
   QQ_YUKI_OPENID   optional; yuki's user_openid for this bot (printed on first message)
+  QQ_CONTACTS      optional; name list keyed by the last 6 chars of an openid,
+                   e.g. "A12354=ty;123ABC=someone". Shown in message headers.
+                   Keep it in the server settings, not in the repo.
   QQ_SANDBOX       optional; 1 = use sandbox API base
 """
 import asyncio
@@ -58,11 +61,23 @@ def required_setting(name: str) -> str:
     return value
 
 
+def parse_contacts(raw: str) -> dict:
+    """"A12354=ty;123ABC=someone" -> {"A12354": "ty", ...}. Bad parts are skipped."""
+    out = {}
+    for part in raw.replace("\n", ";").replace("\uff1b", ";").split(";"):
+        key, sep, name = part.partition("=")
+        key, name = key.strip().upper(), name.strip()
+        if sep and key and name:
+            out[key[-6:]] = name
+    return out
+
+
 APP_ID = required_setting("QQ_APP_ID")
 APP_SECRET = required_setting("QQ_APP_SECRET")
 BRIDGE = required_setting("QQ_BRIDGE_URL").rstrip("/")
 AGENT_TOKEN = required_setting("QQ_AGENT_TOKEN")
 YUKI = user_setting("QQ_YUKI_OPENID").strip()
+CONTACTS = parse_contacts(user_setting("QQ_CONTACTS"))
 SANDBOX = user_setting("QQ_SANDBOX", "0").strip().lower() in ("1", "true", "yes")
 
 API = "https://sandbox.api.sgroup.qq.com" if SANDBOX else "https://api.sgroup.qq.com"
@@ -98,6 +113,23 @@ if sys.platform == "win32":
 
 def log(*args) -> None:
     print(time.strftime("%H:%M:%S"), *args, flush=True)
+
+
+def shape(d) -> str:
+    """Field names of an event payload, never the values (no chat text in logs)."""
+    if not isinstance(d, dict):
+        return type(d).__name__
+    parts = []
+    for k in sorted(d):
+        v = d[k]
+        if isinstance(v, list):
+            inner = shape(v[0]) if v and isinstance(v[0], dict) else ""
+            parts.append(f"{k}[{len(v)}]" + (f"<{inner}>" if inner else ""))
+        elif isinstance(v, dict):
+            parts.append(f"{k}{{{','.join(sorted(v))}}}")
+        else:
+            parts.append(k)
+    return " ".join(parts)
 
 
 def request_json(method: str, url: str, payload=None, headers=None, timeout: int = 15):
@@ -234,6 +266,15 @@ def clean(text: str) -> str:
     return str(text).replace("\u27e6", "[").replace("\u27e7", "]").strip()
 
 
+def who_is(openid: str, fallback: str) -> str:
+    if YUKI and openid == YUKI:
+        return "yuki 本人"
+    name = CONTACTS.get(openid[-6:].upper())
+    if name:
+        return f"{clean(name)}，不是 yuki"
+    return fallback
+
+
 def over_rate(sender: str) -> bool:
     if YUKI and sender == YUKI:
         return False
@@ -290,12 +331,7 @@ def on_c2c(d: dict) -> None:
         return
     allowed.add(openid)
 
-    if not YUKI:
-        who = "身份未确认"
-    elif openid == YUKI:
-        who = "yuki 本人"
-    else:
-        who = "不是 yuki"
+    who = "身份未确认" if not YUKI else who_is(openid, "不是 yuki，名单里没有")
     forward(openid, msg_id, f"\u27e6QQ私聊｜{openid[-6:]}（{who}）\u27e7\n{content}")
 
 
@@ -303,6 +339,8 @@ def on_group_at(d: dict) -> None:
     msg_id = str(d.get("id") or "")
     group = str(d.get("group_openid") or "")
     member = str((d.get("author") or {}).get("member_openid") or "")
+    # Field names only, to find where the "recent 10 messages" setting puts its data.
+    log("[group:shape]", shape(d))
     if not msg_id or not group or not member or not first_seen(msg_id):
         return
     content = message_text(d)
@@ -319,7 +357,7 @@ def on_group_at(d: dict) -> None:
         return
     allowed.add(conv)
 
-    who = "yuki 本人" if YUKI and member == YUKI else "群成员"
+    who = who_is(member, "群成员，名单里没有")
     header = f"\u27e6QQ群聊｜群{group[-6:]}｜{member[-6:]}（{who}）\u27e7"
     forward(conv, msg_id, f"{header}\n{content}")
 
@@ -438,6 +476,9 @@ async def gateway() -> None:
                                 await asyncio.to_thread(on_group_at, d)
                             elif t in ("FRIEND_ADD", "FRIEND_DEL", "GROUP_ADD_ROBOT", "GROUP_DEL_ROBOT"):
                                 log("[gateway]", t, str(d.get("openid") or d.get("group_openid") or "")[-6:])
+                            else:
+                                # Not handled yet; field names only, no values.
+                                log("[gateway:unhandled]", t, shape(d))
                         elif op == 7:
                             log("[gateway] server asked to reconnect")
                             break
@@ -459,6 +500,7 @@ async def gateway() -> None:
 def main() -> None:
     log("[qq] api:", API, "bridge:", BRIDGE)
     log("[qq] yuki openid:", YUKI[-6:] if YUKI else "(not set yet)")
+    log("[qq] contacts:", len(CONTACTS))
     try:
         r = bridge_retry("POST", "/wechat/agent/heartbeat", {}, attempts=3)
         log("[heartbeat]", r.get("ok"))
