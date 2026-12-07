@@ -4,6 +4,7 @@ import { deliverPush } from "../bridgePush.js";
 import { deliverBridgeReply } from "../bridgeReply.js";
 import type { PushTargets } from "../pushTargets.js";
 import type { InMemoryEventQueue } from "../queue.js";
+import { BRIDGE_UNITS, bridgeStatus, readLogs, runUpdate, selfUpdateEnabled } from "../selfUpdate.js";
 import type { WechatRelayStore } from "../wechat/relayStore.js";
 import { PLATFORM_LABEL } from "./wakeSend.js";
 
@@ -15,11 +16,12 @@ import { PLATFORM_LABEL } from "./wakeSend.js";
 //
 // Tool names stay wechat_* on every platform so existing wake briefs and
 // skills keep working; titles and texts follow the platform.
+// bridge_* tools (the self-update door) only appear when BRIDGE_SERVICE_NAME is set.
 
 const PLATFORM_EN = PLATFORM_LABEL === "微信" ? "WeChat" : PLATFORM_LABEL;
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
-const SERVER_INFO = { name: "wechat-resonance-aru", version: "0.2.0" };
+const SERVER_INFO = { name: "wechat-resonance-aru", version: "0.3.0" };
 const MAX_BODY = 256 * 1024;
 
 const INSTRUCTIONS = [
@@ -100,8 +102,44 @@ const MESSAGES_SCHEMA = {
   items: { type: "string", minLength: 1, maxLength: 500 },
 };
 
-function tools() {
+function updateTools() {
   return [
+    {
+      name: "bridge_status",
+      title: "看Bridge版本和状态",
+      description:
+        "Fetch from GitHub and show this Bridge's branch, current commit, how many commits it is behind, local changes on the server, and whether its services are running.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    },
+    {
+      name: "bridge_update",
+      title: "更新Bridge",
+      description:
+        "Pull the current branch from GitHub (fast-forward only; refuses if the server has local changes), rebuild, then restart the Bridge services. The restart drops this MCP connection for a few seconds. Does nothing when already up to date unless force=true.",
+      inputSchema: {
+        type: "object",
+        properties: { force: { type: "boolean", description: "Rebuild and restart even if nothing new was pulled." } },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "bridge_logs",
+      title: "看Bridge日志",
+      description: `Last lines of a Bridge service log (default 50, at most 200). Units: ${BRIDGE_UNITS.join(", ")}.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          lines: { type: "integer", minimum: 1, maximum: 200 },
+          unit: { type: "string", description: "One of the configured units; defaults to this Bridge." },
+        },
+        additionalProperties: false,
+      },
+    },
+  ];
+}
+
+function tools() {
+  const base = [
     {
       name: "wechat_read",
       title: `读${PLATFORM_LABEL}消息`,
@@ -153,6 +191,7 @@ function tools() {
       },
     },
   ];
+  return selfUpdateEnabled() ? [...base, ...updateTools()] : base;
 }
 
 function textResult(text: string, structuredContent: Record<string, unknown>, isError = false) {
@@ -266,6 +305,23 @@ async function callTool(params: Record<string, unknown>, deps: AruMcpDependencie
       },
       !result.ok,
     );
+  }
+
+  if (selfUpdateEnabled()) {
+    if (name === "bridge_status") {
+      const text = await bridgeStatus();
+      return textResult(text, { ok: true });
+    }
+    if (name === "bridge_update") {
+      const result = await runUpdate(args.force === true);
+      return textResult(result.text, { ok: result.ok }, !result.ok);
+    }
+    if (name === "bridge_logs") {
+      const lines = typeof args.lines === "number" && Number.isFinite(args.lines) ? args.lines : 50;
+      const unit = typeof args.unit === "string" && args.unit.trim() ? args.unit.trim() : undefined;
+      const result = await readLogs(unit, lines);
+      return textResult(result.text, { ok: result.ok }, !result.ok);
+    }
   }
 
   throw new RpcError("Unknown tool.", -32602);

@@ -13,7 +13,13 @@ function platformEn(): string {
 const MAX_BACKGROUND_FAILURES = 5;
 
 // Errors that will never succeed on retry.
-const PERMANENT_ERROR_PATTERNS = [/Unknown WeChat conversation/i];
+// 40034105: QQ refused because the passive reply window closed ("主动消息失败，无权限").
+// conversation_not_whitelisted: the adapter will refuse this conversation every time.
+const PERMANENT_ERROR_PATTERNS = [
+  /Unknown WeChat conversation/i,
+  /40034105/,
+  /conversation_not_whitelisted/,
+];
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
