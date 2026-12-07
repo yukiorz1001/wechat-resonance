@@ -12,6 +12,9 @@ Conversation ids sent to the Bridge:
 Group messages that @ the bot (GROUP_AT_MESSAGE_CREATE) wake the bot. When the
 group lets the bot see all messages, the rest (GROUP_MESSAGE_CREATE) are only
 kept in the Bridge's group history (/wechat/agent/observe): no wake, no reply.
+In that mode QQ may deliver an @-the-bot message as GROUP_MESSAGE_CREATE; such
+messages are detected (mentions list or the bot id in the raw content) and
+wake the bot like GROUP_AT_MESSAGE_CREATE.
 
 Settings (environment variable or HKCU\\Environment on Windows):
   QQ_APP_ID        bot AppID
@@ -114,6 +117,9 @@ if sys.platform == "win32":
     if ctypes.windll.kernel32.GetLastError() == 183:
         print("[qq] already running", flush=True)
         sys.exit(0)
+
+# Filled from the gateway READY event; used to spot @-the-bot in plain group messages.
+BOT = {"id": ""}
 
 
 def log(*args) -> None:
@@ -380,8 +386,47 @@ def on_group_at(d: dict) -> None:
     forward(conv, msg_id, f"{group_header(group, member)}\n{content}")
 
 
+def mentions_bot(d: dict) -> bool:
+    """True when a plain group message @s this bot."""
+    bot_id = BOT["id"]
+    for m in d.get("mentions") or []:
+        if not isinstance(m, dict):
+            continue
+        if m.get("is_you") or m.get("bot"):
+            return True
+        ids = (m.get("id"), m.get("member_openid"), m.get("user_openid"))
+        if bot_id and any(str(x or "") == bot_id for x in ids):
+            return True
+    raw = str(d.get("content") or "")
+    return bool(bot_id) and bot_id in raw
+
+
+def probe_plain(d: dict, at: bool) -> None:
+    """Types and flags only, never the chat text: to confirm how QQ marks an @."""
+    raw = str(d.get("content") or "")
+    scene = d.get("message_scene") or {}
+    mentions = d.get("mentions") or []
+    first = mentions[0] if mentions and isinstance(mentions[0], dict) else {}
+    log("[group:plain]",
+        "type=" + str(d.get("message_type")),
+        "scene=" + str(scene.get("source") if isinstance(scene, dict) else "-"),
+        "mentions=" + str(len(mentions)),
+        "mention0=" + ",".join(f"{k}:{v}" for k, v in sorted(first.items())
+                               if isinstance(v, bool)) if first else "mention0=-",
+        "marker=" + str("<@" in raw or "<qqbot-at" in raw),
+        "botid_in=" + str(bool(BOT["id"]) and BOT["id"] in raw),
+        "at=" + str(at))
+    if mentions or "<@" in raw or "<qqbot-at" in raw:
+        log("[group:plain:shape]", shape(d))
+
+
 def on_group_plain(d: dict) -> None:
-    """A group message that did not @ the bot: keep it, do not wake, do not reply."""
+    """A group message: wake if it @s the bot, otherwise keep only (no wake, no reply)."""
+    at = mentions_bot(d)
+    probe_plain(d, at)
+    if at:
+        on_group_at(d)
+        return
     msg_id = str(d.get("id") or "")
     group = str(d.get("group_openid") or "")
     member = str((d.get("author") or {}).get("member_openid") or "")
@@ -498,7 +543,10 @@ async def gateway() -> None:
                             d = p.get("d") or {}
                             if t == "READY":
                                 session_id = d.get("session_id")
-                                log("[gateway] ready as", (d.get("user") or {}).get("username"))
+                                user = d.get("user") or {}
+                                BOT["id"] = str(user.get("id") or "")
+                                log("[gateway] ready as", user.get("username"),
+                                    "bot id ..." + BOT["id"][-4:] if BOT["id"] else "(no bot id)")
                             elif t == "RESUMED":
                                 log("[gateway] resumed")
                             elif t == "C2C_MESSAGE_CREATE":
