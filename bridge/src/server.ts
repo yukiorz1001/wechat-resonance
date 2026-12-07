@@ -1,5 +1,6 @@
 import { createServer, type ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
+import type { CompletedReply } from "./bridgeReply.js";
 import { handleAruMcp } from "./events/aruMcp.js";
 import { sendBark } from "./events/barkAlert.js";
 import { EventsService } from "./events/events.js";
@@ -7,6 +8,7 @@ import { handleEventsMcp } from "./events/mcp.js";
 import { EventsStore } from "./events/store.js";
 import { asWakeResult, buildWakeBrief, PLATFORM_LABEL, WakeSender } from "./events/wakeSend.js";
 import { BridgeWakeWatchdog } from "./events/wakeWatchdog.js";
+import { GroupHistory } from "./groupHistory.js";
 import { PushTargets } from "./pushTargets.js";
 import { InMemoryEventQueue } from "./queue.js";
 import type { BridgeEvent } from "./types.js";
@@ -56,6 +58,9 @@ const PUSH_STORE_PATH = resolve(
   process.env.PUSH_STORE_PATH?.trim() || join(dirname(QUEUE_STORE_PATH), "push-targets.json"),
 );
 
+// Last 10 lines the bot saw per group. Also next to the queue file.
+const GROUP_HISTORY_PATH = join(dirname(QUEUE_STORE_PATH), "group-history.json");
+
 // Plain MCP endpoint for Aru at /mcp/aru (Authorization: Bearer <token>).
 // Left unset, the endpoint answers 404.
 const ARU_MCP_PATH = "/mcp/aru";
@@ -76,6 +81,7 @@ if (!Number.isSafeInteger(WAKE_MAX_ATTEMPTS) || WAKE_MAX_ATTEMPTS < 1) {
 const queue = new InMemoryEventQueue(QUEUE_STORE_PATH);
 const wechatRelay = new WechatRelayStore();
 const pushTargets = new PushTargets(PUSH_STORE_PATH);
+const groupHistory = new GroupHistory(GROUP_HISTORY_PATH);
 const eventsStore = new EventsStore(MCP_EVENTS_STORE_PATH);
 const eventsReady = eventsStore.load();
 const eventsService = new EventsService(eventsStore, ALLOW_LOCAL_CALLBACK_HTTP);
@@ -111,6 +117,15 @@ const watchdog = new BridgeWakeWatchdog(
 
 function announceNextWake(): void {
   void watchdog.tick();
+}
+
+// After a reply really went out: remember it if it was in a group, then wake the next one.
+function onReplyCompleted(reply?: CompletedReply): void {
+  const event = reply?.event;
+  if (reply && event?.chat === "group" && event.conversationId) {
+    groupHistory.add(event.conversationId, "me", reply.messages.join(" "));
+  }
+  announceNextWake();
 }
 
 const wakeTimer = setInterval(announceNextWake, 10_000);
@@ -160,9 +175,22 @@ const burstBuffer = new WechatBurstBuffer((burst) => {
   wechatRelay.registerInbound(burst.eventId, burst.conversationId);
   const chat = burst.conversationId.startsWith(GROUP_CONVERSATION_PREFIX) ? "group" : "dm";
   pushTargets.noteInbound(burst.conversationId, chat, burst.text);
+
+  // Groups: attach what the bot saw there before this @ (read before adding this one).
+  let context = burst.additionalModelContext;
+  if (chat === "group") {
+    const recent = groupHistory.format(burst.conversationId);
+    if (recent) context = `${context}\n${recent}`;
+  }
+
   const created = queue.enqueue(
-    buildBridgeEvent(burst.eventId, burst.text, burst.additionalModelContext, chat, burst.conversationId),
+    buildBridgeEvent(burst.eventId, burst.text, context, chat, burst.conversationId),
   );
+  if (created && chat === "group") {
+    for (const message of burst.messages) {
+      groupHistory.add(burst.conversationId, "them", message.text, message.receivedAt);
+    }
+  }
   if (created) announceNextWake();
 });
 
@@ -202,7 +230,7 @@ const server = createServer(async (req, res) => {
       queue,
       wechatRelay,
       pushTargets,
-      onReplyCompleted: announceNextWake,
+      onReplyCompleted,
     });
     return;
   }
@@ -217,7 +245,7 @@ const server = createServer(async (req, res) => {
       {
         queue,
         wechatRelay,
-        onReplyCompleted: announceNextWake,
+        onReplyCompleted,
       },
     );
     return;

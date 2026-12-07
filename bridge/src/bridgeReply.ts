@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { PLATFORM_LABEL } from "./events/wakeSend.js";
 import type { InMemoryEventQueue } from "./queue.js";
 import { normalizeReplyBubbles } from "./replyBubbles.js";
+import type { BridgeEvent } from "./types.js";
 import type { WechatRelayStore } from "./wechat/relayStore.js";
 
 function platformEn(): string {
@@ -34,6 +35,9 @@ function conversationFromContext(modelContext: string): string | undefined {
   return /^wechatConversationId=(\S+)$/m.exec(modelContext)?.[1];
 }
 
+// Passed to onCompleted when the whole reply actually went out; undefined when it was dropped.
+export type CompletedReply = { event: BridgeEvent; messages: string[] };
+
 export type BridgeReplyResult = {
   ok: true;
   eventId: string;
@@ -48,7 +52,7 @@ export async function deliverBridgeReply(
   queue: InMemoryEventQueue,
   wechatRelay: WechatRelayStore,
   input: { eventId: string; messages: string[] },
-  onCompleted?: () => void | Promise<void>,
+  onCompleted?: (reply?: CompletedReply) => void | Promise<void>,
 ): Promise<BridgeReplyResult> {
   const platform = platformEn();
   const outstanding = queue.getOutstandingRequiredReplyEvent();
@@ -108,7 +112,7 @@ export async function deliverBridgeReply(
 
     queue.markReplyCompleted(resolvedEventId, fingerprint);
     wechatRelay.forgetEvent(resolvedEventId);
-    await onCompleted?.();
+    await onCompleted?.({ event, messages: normalized });
 
     return {
       ok: true,
@@ -130,7 +134,7 @@ export async function deliverBridgeReply(
     const finish = async (abandoned: boolean, reason?: string): Promise<void> => {
       queue.markReplyCompleted(resolvedEventId, fingerprint);
       wechatRelay.forgetEvent(resolvedEventId);
-      await onCompleted?.();
+      await onCompleted?.(abandoned ? undefined : { event, messages: normalized });
       if (abandoned) {
         console.warn(
           `${platform} reply abandoned: eventId=${resolvedEventId} sent=${sentCount}/${normalized.length} reason=${reason}`,
