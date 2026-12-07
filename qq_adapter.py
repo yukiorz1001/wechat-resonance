@@ -1,13 +1,17 @@
 """QQ official bot <-> resonance Bridge adapter.
 
-Private chat (C2C) and group @ messages. Receives events over the QQ WebSocket
+Private chat (C2C) and group messages. Receives events over the QQ WebSocket
 gateway, forwards them to the Bridge (/wechat/agent/* endpoints, which are
 platform-agnostic), and sends the Bridge's reply commands back as QQ passive
 replies.
 
 Conversation ids sent to the Bridge:
   <user_openid>            private chat
-  group_<group_openid>     group chat (only messages that @ the bot arrive)
+  group_<group_openid>     group chat
+
+Group messages that @ the bot (GROUP_AT_MESSAGE_CREATE) wake the bot. When the
+group lets the bot see all messages, the rest (GROUP_MESSAGE_CREATE) are only
+kept in the Bridge's group history (/wechat/agent/observe): no wake, no reply.
 
 Settings (environment variable or HKCU\\Environment on Windows):
   QQ_APP_ID        bot AppID
@@ -86,6 +90,7 @@ INTENTS = 1 << 25  # GROUP_AND_C2C_EVENT: C2C_MESSAGE_CREATE, FRIEND_ADD/DEL, GR
 
 GROUP_PREFIX = "group_"
 MAX_TEXT = 15000            # Bridge accepts up to 16000 chars
+MAX_OBSERVE = 1500          # Bridge keeps 300 chars per line anyway
 REPLY_WINDOW_C2C = 55 * 60  # passive reply window per inbound msg_id (QQ: 60 min)
 REPLY_WINDOW_GROUP = 4 * 60 + 30  # group passive window (QQ: 5 min)
 MAX_PASSIVE = 4             # passive replies per inbound msg_id
@@ -314,6 +319,16 @@ def forward(conv: str, msg_id: str, text: str) -> None:
         log("[inbound:error]", repr(exc))
 
 
+def observe(conv: str, text: str) -> None:
+    """Keep-only: the Bridge stores it in group history, never wakes or replies."""
+    payload = {"conversationId": conv, "text": text[:MAX_OBSERVE]}
+    try:
+        r = bridge_retry("POST", "/wechat/agent/observe", payload, attempts=2)
+        log("[group:kept]", conv[-6:], "kept=" + str(r.get("kept")))
+    except Exception as exc:
+        log("[group:kept:error]", repr(exc))
+
+
 def on_c2c(d: dict) -> None:
     msg_id = str(d.get("id") or "")
     openid = str((d.get("author") or {}).get("user_openid") or "")
@@ -333,6 +348,11 @@ def on_c2c(d: dict) -> None:
 
     who = "身份未确认" if not YUKI else who_is(openid, "不是 yuki，名单里没有")
     forward(openid, msg_id, f"\u27e6QQ私聊｜{openid[-6:]}（{who}）\u27e7\n{content}")
+
+
+def group_header(group: str, member: str) -> str:
+    who = who_is(member, "群成员，名单里没有")
+    return f"\u27e6QQ群聊｜群{group[-6:]}｜{member[-6:]}（{who}）\u27e7"
 
 
 def on_group_at(d: dict) -> None:
@@ -357,9 +377,20 @@ def on_group_at(d: dict) -> None:
         return
     allowed.add(conv)
 
-    who = who_is(member, "群成员，名单里没有")
-    header = f"\u27e6QQ群聊｜群{group[-6:]}｜{member[-6:]}（{who}）\u27e7"
-    forward(conv, msg_id, f"{header}\n{content}")
+    forward(conv, msg_id, f"{group_header(group, member)}\n{content}")
+
+
+def on_group_plain(d: dict) -> None:
+    """A group message that did not @ the bot: keep it, do not wake, do not reply."""
+    msg_id = str(d.get("id") or "")
+    group = str(d.get("group_openid") or "")
+    member = str((d.get("author") or {}).get("member_openid") or "")
+    if not msg_id or not group or not member or not first_seen(msg_id):
+        return
+    content = message_text(d)
+    if not content:
+        return
+    observe(GROUP_PREFIX + group, f"{group_header(group, member)} {content}")
 
 
 def acknowledge(command_id: str, ok: bool, error: str = "") -> bool:
@@ -474,6 +505,8 @@ async def gateway() -> None:
                                 await asyncio.to_thread(on_c2c, d)
                             elif t == "GROUP_AT_MESSAGE_CREATE":
                                 await asyncio.to_thread(on_group_at, d)
+                            elif t == "GROUP_MESSAGE_CREATE":
+                                await asyncio.to_thread(on_group_plain, d)
                             elif t in ("FRIEND_ADD", "FRIEND_DEL", "GROUP_ADD_ROBOT", "GROUP_DEL_ROBOT"):
                                 log("[gateway]", t, str(d.get("openid") or d.get("group_openid") or "")[-6:])
                             else:

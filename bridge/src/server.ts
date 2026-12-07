@@ -134,6 +134,13 @@ wakeTimer.unref?.();
 // The QQ adapter sends group conversations as group_<group_openid>.
 const GROUP_CONVERSATION_PREFIX = "group_";
 
+// Group chatter that did not @ the bot: keep it in the group history only.
+function observeGroupLine(conversationId: string, text: string): boolean {
+  if (!conversationId.startsWith(GROUP_CONVERSATION_PREFIX)) return false;
+  groupHistory.add(conversationId, "them", text);
+  return true;
+}
+
 function buildBridgeEvent(
   id: string,
   text: string,
@@ -259,6 +266,7 @@ const server = createServer(async (req, res) => {
       wechatRelay,
       burstBuffer,
       WECHAT_AGENT_TOKEN,
+      observeGroupLine,
     )
   ) {
     return;

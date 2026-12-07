@@ -10,11 +10,19 @@ export type WechatEventSink = (
   additionalModelContext: string,
 ) => void;
 
+// Keep-only sink for group chatter that did not @ the bot. Returns false if refused.
+export type ObserveSink = (conversationId: string, text: string) => boolean;
+
 // Group messages carry ~30 lines of prior context, so text is allowed up to 16000.
 const eventInput = z.object({
   eventId: z.string().trim().min(1).max(200),
   conversationId: z.string().trim().min(1).max(240),
   text: z.string().trim().min(1).max(16000),
+});
+
+const observeInput = z.object({
+  conversationId: z.string().trim().min(1).max(240),
+  text: z.string().trim().min(1).max(2000),
 });
 
 const resultInput = z.object({
@@ -53,6 +61,7 @@ export async function handleWechatHttpRoute(
   relay: WechatRelayStore,
   burstBuffer: WechatBurstBuffer,
   token: string,
+  observe?: ObserveSink,
 ): Promise<boolean> {
   if (!url.pathname.startsWith("/wechat/agent/")) return false;
 
@@ -80,6 +89,19 @@ export async function handleWechatHttpRoute(
         buffered: result.buffered,
         eventId: parsed.data.eventId,
       });
+      return true;
+    }
+
+    // Keep only: never queued, never wakes anyone, never answered.
+    if (req.method === "POST" && url.pathname === "/wechat/agent/observe") {
+      const parsed = observeInput.safeParse(await readJson(req, 16 * 1024));
+      if (!parsed.success) {
+        writeJson(res, 400, { error: parsed.error.flatten() });
+        return true;
+      }
+      relay.markSeen();
+      const kept = observe ? observe(parsed.data.conversationId, parsed.data.text) : false;
+      writeJson(res, 200, { ok: true, kept });
       return true;
     }
 

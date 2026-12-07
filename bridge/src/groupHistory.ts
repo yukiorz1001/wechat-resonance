@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-// QQ only delivers group messages that @ the bot and has no API to read group
-// history. So the Bridge keeps what it saw itself: per group, the last few
-// @-messages and the bot's own replies, and hands them over with the next @.
+// QQ has no API to read group history. So the Bridge keeps what it saw itself:
+// per group, the last few lines (@-messages, the bot's own replies, and, when the
+// group lets the bot see all messages, the chatter that did not @ it), and hands
+// them over with the next @.
 
 export type GroupLine = { at: string; who: "them" | "me"; text: string };
 
@@ -48,7 +49,7 @@ export class GroupHistory {
     if (!lines || lines.length === 0) return "";
     return [
       `GROUP RECENT: the last ${lines.length} line(s) the bot saw in this group before this message, oldest first (Asia/Shanghai time).`,
-      "Only messages that @ the bot and the bot's own replies are visible; other group chatter never reaches the Bridge.",
+      "Includes messages that did not @ the bot (kept for context only, never answered) as well as @-messages and the bot's own replies. Answer only the current @ message.",
       ...lines.map((line) => `[${clock(line.at)}] ${line.who === "me" ? "you (bot)" : "them"}: ${line.text}`),
     ].join("\n");
   }
