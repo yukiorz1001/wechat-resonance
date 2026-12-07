@@ -1,5 +1,5 @@
 import { createServer, type ServerResponse } from "node:http";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { handleAruMcp } from "./events/aruMcp.js";
 import { sendBark } from "./events/barkAlert.js";
 import { EventsService } from "./events/events.js";
@@ -7,6 +7,7 @@ import { handleEventsMcp } from "./events/mcp.js";
 import { EventsStore } from "./events/store.js";
 import { asWakeResult, buildWakeBrief, PLATFORM_LABEL, WakeSender } from "./events/wakeSend.js";
 import { BridgeWakeWatchdog } from "./events/wakeWatchdog.js";
+import { PushTargets } from "./pushTargets.js";
 import { InMemoryEventQueue } from "./queue.js";
 import type { BridgeEvent } from "./types.js";
 import { WechatBurstBuffer } from "./wechat/burstBuffer.js";
@@ -49,6 +50,12 @@ const QUEUE_STORE_PATH = resolve(
   process.env.QUEUE_STORE_PATH?.trim() || ".local/wechat-queue.json",
 );
 
+// Conversations that can be pushed to. Lives next to the queue file so the
+// WeChat and QQ instances never share it.
+const PUSH_STORE_PATH = resolve(
+  process.env.PUSH_STORE_PATH?.trim() || join(dirname(QUEUE_STORE_PATH), "push-targets.json"),
+);
+
 // Plain MCP endpoint for Aru at /mcp/aru (Authorization: Bearer <token>).
 // Left unset, the endpoint answers 404.
 const ARU_MCP_PATH = "/mcp/aru";
@@ -68,6 +75,7 @@ if (!Number.isSafeInteger(WAKE_MAX_ATTEMPTS) || WAKE_MAX_ATTEMPTS < 1) {
 
 const queue = new InMemoryEventQueue(QUEUE_STORE_PATH);
 const wechatRelay = new WechatRelayStore();
+const pushTargets = new PushTargets(PUSH_STORE_PATH);
 const eventsStore = new EventsStore(MCP_EVENTS_STORE_PATH);
 const eventsReady = eventsStore.load();
 const eventsService = new EventsService(eventsStore, ALLOW_LOCAL_CALLBACK_HTTP);
@@ -151,6 +159,7 @@ function buildBridgeEvent(
 const burstBuffer = new WechatBurstBuffer((burst) => {
   wechatRelay.registerInbound(burst.eventId, burst.conversationId);
   const chat = burst.conversationId.startsWith(GROUP_CONVERSATION_PREFIX) ? "group" : "dm";
+  pushTargets.noteInbound(burst.conversationId, chat, burst.text);
   const created = queue.enqueue(
     buildBridgeEvent(burst.eventId, burst.text, burst.additionalModelContext, chat, burst.conversationId),
   );
@@ -178,6 +187,7 @@ const server = createServer(async (req, res) => {
       wakeMode: wakeSender ? "aru-host" : "mcp-events",
       barkConfigured: Boolean(BARK_URL),
       aruMcp: Boolean(ARU_MCP_TOKEN),
+      pushTargets: pushTargets.list().length,
     });
     return;
   }
@@ -191,6 +201,7 @@ const server = createServer(async (req, res) => {
       token: ARU_MCP_TOKEN,
       queue,
       wechatRelay,
+      pushTargets,
       onReplyCompleted: announceNextWake,
     });
     return;
@@ -233,4 +244,5 @@ server.listen(PORT, HOST, () => {
   console.log(`Wake mode: ${wakeSender ? "Aru Host external trigger" : "MCP Events"}; Bark alert ${BARK_URL ? "on" : "off"}`);
   console.log(`Aru MCP endpoint ${ARU_MCP_TOKEN ? `mounted at ${ARU_MCP_PATH}` : "off (ARU_MCP_TOKEN not set)"}`);
   console.log(`MCP Events endpoint mounted at /mcp/events/<private-token>`);
+  console.log(`Push targets file: ${PUSH_STORE_PATH}`);
 });
