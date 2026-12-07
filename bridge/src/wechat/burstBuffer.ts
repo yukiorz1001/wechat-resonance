@@ -29,7 +29,7 @@ export type WechatBurstBufferOptions = {
   seenLimit?: number;
 };
 
-const DEFAULT_QUIET_MS = 4_000;
+const DEFAULT_QUIET_MS = 5_000;
 const DEFAULT_MAX_WAIT_MS = 8_000;
 const DEFAULT_MAX_MESSAGES = 10;
 const DEFAULT_SEEN_LIMIT = 4_000;
